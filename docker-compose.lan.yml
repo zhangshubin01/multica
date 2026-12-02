@@ -126,10 +126,8 @@ services:
       # 不透传任何 FF_*，所以要在模板里显式接一次。plugins_v1 打开后侧边栏才出现
       # Settings → Plugins（settings-page.tsx:206），后端插件 API 也才不再 503。
       FF_PLUGINS_V1: ${FF_PLUGINS_V1:-true}
-      # docs_v1 打开后才有工作区知识库：左栏 Docs 入口、/api/docs 与
-      # /api/doc-folders、以及写进 agent brief 的 `multica doc` 命令。
-      # 默认开；要关用 `FF_DOCS_V1=false docker compose … up -d backend`。
-      FF_DOCS_V1: ${FF_DOCS_V1:-true}
+      # 工作区知识库（Docs）自上游 #11882 起对所有部署默认开放，docs_v1 这个
+      # 开关已被删除，不再透传 FF_DOCS_V1。
       # composio_mcp_apps 打开后才有 Settings → Composio 连接与 Agent → Apps 标签，
       # 以及 agent 的 Private / Public-to 访问选择器（MUL-3963，与 Composio 同开关）。
       # 后端还要 COMPOSIO_API_KEY（项目级密钥，只在 .env / 密钥目录，不进仓库）才能
@@ -142,11 +140,6 @@ services:
       # FF_COMPOSIO_MCP_APPS 与 COMPOSIO_API_KEY 都配好了（server/cmd/server/router.go:1431）。
       # 与 Composio 成对使用；只在 .env / 密钥目录，不进仓库。
       MULTICA_APPS_SECRET_KEY: ${MULTICA_APPS_SECRET_KEY:-}
-      # Remote MCP / Connected Apps 的端点守卫要求解析结果是公网地址。本机容器出网走
-      # Clash 的 fake-IP，任何域名都解析成 198.18.0.0/15（v6 为 2001:2::/48），守卫会把
-      # 它们判成"非公网"，于是 App 的 OAuth 发现直接 502（failed to start connect）。
-      # 把代理的合成网段声明进来即可；留空＝保持上游严格模式。
-      MULTICA_REMOTE_MCP_ALLOW_CIDRS: ${MULTICA_REMOTE_MCP_ALLOW_CIDRS:-}
     healthcheck:
       # /readyz 会检查 DB 与迁移状态（不是只回 200 的浅探针）。
       # BusyBox wget 没有 --spider，所以丢弃响应体，只看退出码。

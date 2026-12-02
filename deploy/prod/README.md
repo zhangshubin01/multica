@@ -6,7 +6,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `docker-compose.lan.yml` | 本地覆盖层：redis 发布、限流（auth/invite）、功能开关（`FF_PLUGINS_V1` / `FF_DOCS_V1` 默认开）、edge 与 backend 健康检查、端口绑定 |
+| `docker-compose.lan.yml` | 本地覆盖层：redis 发布、限流（auth/invite）、功能开关（`FF_PLUGINS_V1` 默认开）、edge 与 backend 健康检查、端口绑定 |
 | `docker-compose.selfhost.build.yml` | 从源码构建，镜像固定为 `multica-backend:dev` / `multica-web:dev` |
 | `deploy/prod/env.template` | 栈会读取的**全部** 107 个键。密钥位是 `@SECRET:NAME@`，主机相关值是 `@URL@` / `@WS@` / `@CIDR@`（可嵌在组合值里，如 `@URL@,http://localhost:3100`），`DATABASE_URL` 由 `POSTGRES_*` 现场拼 |
 | `deploy/prod/bootstrap.sh` | 渲染 `.env` → 构建 → 起栈 → 自检；带 `--dry-run` / `--render-only` / `--extract-secrets` |
@@ -89,5 +89,5 @@ docker logs multica-backend-1 2>&1 | grep -iE "error|panic|fatal" | grep -v 4105
 - **换 IP 不用重建前端镜像**：`NEXT_PUBLIC_API_URL` 在运行期由 `apps/web/config/runtime-urls.ts` 读取，不是构建期烘进 bundle 的（`Dockerfile.web` 只烘了 `REMOTE_API_URL=http://backend:8080` 和 `NEXT_PUBLIC_APP_VERSION`）。但 `.env` 改过之后 **backend 容器必须重建**（容器只在创建时读环境变量），`docker compose … up -d` 会自己做。
 - **`RATE_LIMIT_TRUSTED_PROXIES` 必须覆盖**：`docker-compose.lan.yml` 里的默认值绑死在作者当前网段，脚本按新主机地址重算 `/24`。
 - **镜像名**：源码构建固定为 `multica-*:dev`；`deploy/prod/env.template` 里的 `MULTICA_IMAGE_TAG` / `MULTICA_BACKEND_IMAGE` / `MULTICA_WEB_IMAGE` 只在改用官方 GHCR 镜像时生效。
-- **Docs（`docs_v1`）默认开**，关掉用 `FF_DOCS_V1=false docker compose … up -d backend`；无需改文件。
+- **Docs 默认开**：上游 #11882 起工作区知识库对所有部署开放，`docs_v1` 开关已删除，没有关闭入口。
 - **`.env` 不入库**：`fork` 是公开仓库，真实密钥一旦进历史就撤不回来。要"配置跟着仓库走"，走 `env.template` + `bootstrap.sh` 这条路。
