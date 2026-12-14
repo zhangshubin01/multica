@@ -66,8 +66,6 @@ playwright/.cache/
 # local settings
 .claude/
 .tool-versions
-.omc/
-.reasonix/
 .vscode/
 .cursor/
 
