@@ -251,15 +251,6 @@ export const PluginInvocationListSchema = z.object({
 }).loose();
 
 /**
- * Returned once, by the request that minted it. There is no read endpoint for
- * either value, so a client that discards this cannot recover it.
- */
-export const PluginTokenIssueSchema = z.object({
-  token: z.string().default(""),
-  signing_secret: z.string().default(""),
-}).loose();
-
-/**
  * Discovered tools for one `mcp`-transport hook.
  *
  * Defaults matter here in the usual direction: an unparseable response yields
@@ -731,6 +722,7 @@ const IssueWorkflowStepSchema = z.object({
   instructions: z.string().default(""),
   next_status_key: z.string().optional(),
   back_status_key: z.string().optional(),
+  route_by_instructions: z.boolean().optional(),
 }).loose();
 
 export const IssueWorkflowSchema = z.object({
@@ -2379,19 +2371,6 @@ const RuntimeUsageByAgentSchema = z.object({
 }).loose();
 
 export const RuntimeUsageByAgentListSchema = z.array(RuntimeUsageByAgentSchema);
-
-const RuntimeUsageByHourSchema = z.object({
-  hour: z.number().default(0),
-  model: z.string().default(""),
-  input_tokens: z.number().default(0),
-  output_tokens: z.number().default(0),
-  cache_read_tokens: z.number().default(0),
-  cache_write_tokens: z.number().default(0),
-  ...CostSplitShape,
-  task_count: z.number().default(0),
-}).loose();
-
-export const RuntimeUsageByHourListSchema = z.array(RuntimeUsageByHourSchema);
 
 // Runtime rate limits (`GET /api/runtimes/:id/rate-limits`). Unknown window
 // kinds and statuses from a newer server degrade to "other" / "" instead of
