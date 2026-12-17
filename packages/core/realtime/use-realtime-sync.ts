@@ -26,6 +26,7 @@ import { issueKeys } from "../issues/queries";
 import type { SidebarIssuesRequest } from "../issues/sidebar-list";
 import { refreshIssueUnread } from "../issues/unread";
 import { refreshSubscribedIssues, subscribedIssueKeys } from "../issues/subscribed";
+import { refreshProjectActivity } from "../projects/activity-refresh";
 import { projectKeys } from "../projects/queries";
 import { projectResourceKeys } from "../projects/resource-queries";
 import { pinKeys } from "../pins/queries";
@@ -1193,18 +1194,9 @@ export function useRealtimeSync(
       onCoalescedRefreshFocusChange(qc, focused);
     });
 
-    // A project's last_activity_at is the newest activity among its issues,
-    // so every event that advances an issue's activity can move it. Refresh
-    // at most once a second, one second after the first event: agents comment
-    // and edit in bursts, and the list recomputes stats for every project.
-    const projectActivityTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    const scheduleProjectActivityRefresh = (wsId: string) => {
-      if (projectActivityTimers.has(wsId)) return;
-      projectActivityTimers.set(wsId, setTimeout(() => {
-        projectActivityTimers.delete(wsId);
-        qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
-      }, 1_000));
-    };
+    // Every event that advances an issue's activity can move its project's
+    // last_activity_at; see refreshProjectActivity for who refreshes it.
+    const scheduleProjectActivityRefresh = (wsId: string) => refreshProjectActivity(qc, wsId);
 
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const timerCauses = new Map<string, SyncCauses>();
@@ -2039,10 +2031,11 @@ export function useRealtimeSync(
     // task:completed / task:failed invalidate messages + pending-task so the
     // DB remains authoritative.
 
-    // Two guards stand between the workspace-wide message firehose and the
-    // renderer (MUL-6396). `task:message` is broadcast to EVERY client for
-    // EVERY run in the workspace, but only the handful of runs a user actually
-    // opens is ever rendered:
+    // Two guards stand between the message stream and the renderer
+    // (MUL-6396). The server sends this client an issue run's `task:message`
+    // only while a view subscribes to that run (MUL-11279), but older servers
+    // still broadcast every run in the workspace, and only the handful of runs
+    // a user actually opens is ever rendered:
     //
     // 1. Frames are kept only for a task this client already holds a timeline
     //    entry for — opened at some point, and not yet garbage-collected. The
@@ -2526,8 +2519,6 @@ export function useRealtimeSync(
       usageWindows.clear();
       unsubCoalescedRefreshFocus();
       discardCoalescedRefreshes(qc);
-      projectActivityTimers.forEach(clearTimeout);
-      projectActivityTimers.clear();
     };
   }, [client, qc, authStore, onToast]);
 

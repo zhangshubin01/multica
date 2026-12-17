@@ -38,6 +38,9 @@ const (
 	labelClaimPath    = "claim_path"
 	labelPlan         = "plan"
 	labelInterval     = "interval"
+
+	labelDaemonVersion = "daemon_version"
+	labelFlushTier     = "flush_tier"
 )
 
 var businessMetricLabels = map[string][]string{
@@ -72,6 +75,8 @@ var businessMetricLabels = map[string][]string{
 	"multica_issue_pull_request_list_total":            {labelResult},
 	"multica_github_pr_snapshot_view_refresh_total":    {},
 	"multica_github_pr_snapshot_refresh_total":         {labelResult},
+	"multica_task_message_batch_rows":                  {labelDaemonVersion, labelFlushTier},
+	"multica_daemon_http_heartbeat_runtimes":           {labelReason},
 
 	// PR3 funnel / community / commercial.
 	"multica_signup_total":                             {labelSignupSource},
@@ -118,6 +123,7 @@ var businessMetricLabels = map[string][]string{
 	"multica_storage_quota_sum_total":                  {labelSource, labelResult},
 	"multica_storage_quota_sum_duration_seconds":       {labelSource},
 	"multica_storage_quota_decision_total":             {labelAction, labelSource, labelResult},
+	"multica_api_rate_limit_decision_total":            {labelKind, labelResult},
 	"multica_billing_trial_started_total":              {labelSource},
 	"multica_billing_checkout_started_total":           {labelKind, labelPlan, labelInterval},
 	"multica_billing_checkout_completed_total":         {labelKind, labelPlan, labelInterval},

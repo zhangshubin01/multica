@@ -1,10 +1,13 @@
 package metrics
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -28,6 +31,7 @@ const (
 	RuntimeGCSkipEligibilityChanged = "eligibility_changed"
 	RuntimeGCSkipNonTerminalTask    = "non_terminal_task"
 	RuntimeGCSkipWorkspaceMismatch  = "workspace_mismatch"
+	RuntimeGCSkipDependencyBusy     = "dependency_busy"
 )
 
 type activeTaskLabels struct {
@@ -80,6 +84,7 @@ type BusinessMetrics struct {
 	storageQuotaSum                *prometheus.CounterVec
 	storageQuotaSumDuration        *prometheus.HistogramVec
 	storageQuotaDecision           *prometheus.CounterVec
+	apiRateLimitDecision           *prometheus.CounterVec
 
 	// agentRuntimeLookup counts logical agent_runtime lookups by product
 	// source — one increment per requested runtime id, whether that id was
@@ -102,6 +107,16 @@ type BusinessMetrics struct {
 	issuePullRequestList        *prometheus.CounterVec
 	githubPRSnapshotViewRefresh prometheus.Counter
 	githubPRSnapshotRefresh     *prometheus.CounterVec
+	// taskMessageBatchRows is the message count of each transcript batch a
+	// run reports, by daemon minor version and by the flush interval the
+	// daemon used (MUL-11279). Its _count is the report rate, which that
+	// interval drives; _sum / _count is how many messages each report carries.
+	taskMessageBatchRows *prometheus.HistogramVec
+	// daemonHTTPHeartbeatRuntimes is the runtime count of each HTTP heartbeat
+	// request, by the reason the daemon gave for not using its WebSocket
+	// heartbeat (MUL-11328). Its _count is the request rate, its _sum the
+	// runtime beats those requests carry.
+	daemonHTTPHeartbeatRuntimes *prometheus.HistogramVec
 
 	activeMu    sync.Mutex
 	activeTasks map[string]activeTaskLabels
@@ -323,6 +338,10 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Namespace: "multica", Subsystem: "storage_quota", Name: "decision_total",
 			Help: "Total attachment storage limit outcomes.",
 		}, metricLabels("multica_storage_quota_decision_total")),
+		apiRateLimitDecision: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "multica", Subsystem: "api_rate_limit", Name: "decision_total",
+			Help: "Total API rate limit decisions by caller class and decision.",
+		}, metricLabels("multica_api_rate_limit_decision_total")),
 		agentRuntimeLookup: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "agent_runtime", Name: "lookup_total",
 			Help: "Total logical agent_runtime lookups by product source and outcome (one per requested id, not per SQL query).",
@@ -351,12 +370,22 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Namespace: "multica", Subsystem: "github_pr_snapshot", Name: "refresh_total",
 			Help: "Total GitHub PR snapshot refresh results: changed, unchanged, or head_mismatch per PR row written; failed per failed fetch or write.",
 		}, metricLabels("multica_github_pr_snapshot_refresh_total")),
+		taskMessageBatchRows: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "multica", Subsystem: "task_message", Name: "batch_rows",
+			Help:    "Messages per transcript batch a run reports, by the reporting daemon's major.minor version and flush tier.",
+			Buckets: taskMessageBatchRowBuckets,
+		}, metricLabels("multica_task_message_batch_rows")),
+		daemonHTTPHeartbeatRuntimes: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "multica", Subsystem: "daemon", Name: "http_heartbeat_runtimes",
+			Help:    "Runtimes per HTTP heartbeat request, by the reason the daemon gave for using HTTP instead of its WebSocket heartbeat (unknown for daemons that do not report one).",
+			Buckets: daemonHTTPHeartbeatRuntimeBuckets,
+		}, metricLabels("multica_daemon_http_heartbeat_runtimes")),
 		activeTasks: map[string]activeTaskLabels{},
 		events:      newBusinessEventMetrics(),
 	}
 	m.prewarmFailureReasons()
 	m.prewarmClaimDecisions()
-	for _, reason := range []string{RuntimeGCSkipEligibilityChanged, RuntimeGCSkipNonTerminalTask, RuntimeGCSkipWorkspaceMismatch} {
+	for _, reason := range []string{RuntimeGCSkipEligibilityChanged, RuntimeGCSkipNonTerminalTask, RuntimeGCSkipWorkspaceMismatch, RuntimeGCSkipDependencyBusy} {
 		m.runtimeGCSkipped.WithLabelValues(reason).Add(0)
 	}
 	// Prewarm the full source x result grid (45 series) so a source that has
@@ -419,6 +448,7 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.storageQuotaSum,
 		m.storageQuotaSumDuration,
 		m.storageQuotaDecision,
+		m.apiRateLimitDecision,
 		m.agentRuntimeLookup,
 		m.issueMetadataMutation,
 		m.issueMetadataMutationDuration,
@@ -426,6 +456,8 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.issuePullRequestList,
 		m.githubPRSnapshotViewRefresh,
 		m.githubPRSnapshotRefresh,
+		m.taskMessageBatchRows,
+		m.daemonHTTPHeartbeatRuntimes,
 	}, m.events.collectors()...)
 }
 
@@ -511,6 +543,84 @@ func (m *BusinessMetrics) RecordGitHubPRSnapshotRefresh(result string) {
 		return
 	}
 	m.githubPRSnapshotRefresh.WithLabelValues(result).Inc()
+}
+
+var taskMessageBatchRowBuckets = []float64{1, 2, 4, 8, 16, 32, 64, 128}
+
+// daemonMinorVersionRe matches the major.minor prefix of a daemon's version:
+// "v0.16.3", "0.16.0-rc1" and "v0.16.0-5-gabc123" all read 0.16.
+var daemonMinorVersionRe = regexp.MustCompile(`^v?(\d{1,2})\.(\d{1,3})(?:[.+-]|$)`)
+
+// daemonVersionLabel reduces a reported client version to major.minor, the
+// granularity daemon behavior changes at. The version is a client-sent header
+// any caller can set, so only 0.0 through 1.99 get their own value (at most
+// 200 label values); anything else is "other" and a missing one is "unknown".
+func daemonVersionLabel(version string) string {
+	if version == "" {
+		return "unknown"
+	}
+	m := daemonMinorVersionRe.FindStringSubmatch(version)
+	if m == nil {
+		return "other"
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major > 1 || minor > 99 {
+		return "other"
+	}
+	return strconv.Itoa(major) + "." + strconv.Itoa(minor)
+}
+
+// liveFlushIntervalMs is the daemon's default transcript report interval, the
+// one the server keeps for runs someone is reading.
+const liveFlushIntervalMs = 150
+
+// flushTierLabel names the interval a batch was collected over: "fast" at the
+// live interval, "slow" above it, and "unknown" for a daemon that does not
+// report one.
+func flushTierLabel(flushIntervalMs int64) string {
+	switch {
+	case flushIntervalMs <= 0:
+		return "unknown"
+	case flushIntervalMs <= liveFlushIntervalMs:
+		return "fast"
+	default:
+		return "slow"
+	}
+}
+
+// RecordTaskMessageBatch observes one transcript batch of rows messages
+// reported by a daemon at clientVersion, collected over flushIntervalMs (0
+// when the daemon does not say).
+func (m *BusinessMetrics) RecordTaskMessageBatch(clientVersion string, flushIntervalMs int64, rows int) {
+	if m == nil {
+		return
+	}
+	m.taskMessageBatchRows.WithLabelValues(daemonVersionLabel(clientVersion), flushTierLabel(flushIntervalMs)).Observe(float64(rows))
+}
+
+var daemonHTTPHeartbeatRuntimeBuckets = []float64{1, 2, 5, 10, 20, 50, 100, 200}
+
+// daemonHTTPHeartbeatReasonLabel bounds the client-sent HTTP heartbeat reason
+// to the values daemons send: "unknown" when absent, "other" when unrecognized.
+func daemonHTTPHeartbeatReasonLabel(reason string) string {
+	switch reason {
+	case protocol.HeartbeatReasonWSDisconnected, protocol.HeartbeatReasonWSAckStale, protocol.HeartbeatReasonPendingWorkHint:
+		return reason
+	case "":
+		return "unknown"
+	default:
+		return "other"
+	}
+}
+
+// RecordDaemonHTTPHeartbeat observes one HTTP heartbeat request covering
+// runtimes runtimes, sent for reason.
+func (m *BusinessMetrics) RecordDaemonHTTPHeartbeat(reason string, runtimes int) {
+	if m == nil {
+		return
+	}
+	m.daemonHTTPHeartbeatRuntimes.WithLabelValues(daemonHTTPHeartbeatReasonLabel(reason)).Observe(float64(runtimes))
 }
 
 func (m *BusinessMetrics) RecordEntitlementConfigError() {
@@ -630,6 +740,25 @@ func (m *BusinessMetrics) RecordStorageQuotaDecision(action, source, result stri
 	m.storageQuotaDecision.WithLabelValues(action, normalizeStorageQuotaSource(source), result).Inc()
 }
 
+// RecordAPIRateLimitDecision records one API rate limit decision: allow,
+// would_reject (observe), reject, or fail_open, per caller class.
+func (m *BusinessMetrics) RecordAPIRateLimitDecision(class, decision string) {
+	if m == nil {
+		return
+	}
+	switch class {
+	case "pat", "session", "task", "unauthenticated":
+	default:
+		class = "other"
+	}
+	switch decision {
+	case "allow", "would_reject", "reject", "fail_open":
+	default:
+		decision = "other"
+	}
+	m.apiRateLimitDecision.WithLabelValues(class, decision).Inc()
+}
+
 func (m *BusinessMetrics) RecordRuntimeGCDeleted() {
 	if m == nil {
 		return
@@ -653,7 +782,7 @@ func (m *BusinessMetrics) RecordRuntimeGCSkipped(reason string) {
 
 func normalizeRuntimeGCSkipReason(reason string) string {
 	switch reason {
-	case RuntimeGCSkipEligibilityChanged, RuntimeGCSkipNonTerminalTask, RuntimeGCSkipWorkspaceMismatch:
+	case RuntimeGCSkipEligibilityChanged, RuntimeGCSkipNonTerminalTask, RuntimeGCSkipWorkspaceMismatch, RuntimeGCSkipDependencyBusy:
 		return reason
 	default:
 		return "unknown"
