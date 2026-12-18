@@ -7,7 +7,7 @@ WORKDIR /src
 
 # Cache dependencies
 COPY server/go.mod server/go.sum ./server/
-RUN cd server && go mod download
+RUN cd server && GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.google.cn go mod download
 
 # Copy server source
 COPY server/ ./server/
