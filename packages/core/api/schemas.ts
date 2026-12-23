@@ -919,10 +919,21 @@ export type SidebarProjectPrefsDoc = z.infer<typeof SidebarProjectPrefsDocSchema
  * cleanly across rolling deploys.
  */
 export const V1SidebarPrefsDocSchema = z.object({
+  /** Legacy field preserved for backward-compatible migration of previously pinned agents/squads. */
   pinnedAgentKeys: z
     .array(z.unknown())
     .catch([])
     .transform((keys) => keys.filter((k): k is string => typeof k === "string")),
+  addedAgentKeys: z
+    .array(z.unknown())
+    .optional()
+    .catch(undefined)
+    .transform((keys) => keys?.filter((k): k is string => typeof k === "string")),
+  agentOrder: z
+    .array(z.unknown())
+    .optional()
+    .catch(undefined)
+    .transform((keys) => keys?.filter((k): k is string => typeof k === "string")),
   dismissedAgents: z
     .record(z.string(), z.unknown())
     .catch({})
@@ -949,6 +960,10 @@ export const V1SidebarPrefsDocSchema = z.object({
   projectsCollapsed: z.boolean().optional().catch(undefined),
   issuesCollapsed: z.boolean().optional().catch(undefined),
   inboxWorkingCollapsed: z.boolean().optional().catch(undefined),
+  inboxWorkingOthersCollapsed: z.boolean().optional().catch(undefined),
+  inboxWorkingCompact: z.boolean().optional().catch(undefined),
+  inboxWorkingScope: z.enum(["mine", "workspace"]).optional().catch(undefined),
+  inboxWorkingShowInSidebar: z.boolean().optional().catch(undefined),
   showDocs: z.boolean().optional().catch(undefined),
   showAutomation: z.boolean().optional().catch(undefined),
   hiddenSections: z
@@ -1374,6 +1389,7 @@ const AgentQuestionAnswerSchema = z.object({
     option_ids: z.array(z.string()).catch([]),
     other: z.string().optional().catch(undefined),
   })),
+  note: z.string().optional().catch(undefined),
 }).nullable().optional().catch(undefined);
 
 const CommentReplyActionItemSchema = z.discriminatedUnion("type", [
@@ -1995,8 +2011,15 @@ export const IssueSchema = z.object({
   autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
 }).loose();
 
+// A list row carries no description text: GET /api/issues sends the key with
+// null. A server that drops the key must not fail the row either, since one
+// failed row sends the whole page to EMPTY_LIST_ISSUES_RESPONSE.
+const IssueListRowSchema = IssueSchema.extend({
+  description: z.string().nullable().default(null),
+}).loose();
+
 export const ListIssuesResponseSchema = z.object({
-  issues: z.array(IssueSchema).default([]),
+  issues: z.array(IssueListRowSchema).default([]),
   total: z.number().default(0),
 }).loose();
 
@@ -2127,6 +2150,13 @@ export const ProjectCheckinStatusSchema = z.object({
   next_at: z.string().optional().catch(undefined),
   overdue: z.boolean().catch(false),
 });
+
+export const CompactProjectChatResponseSchema = z.object({
+  compacted: z.boolean().catch(false),
+  already_compact: z.boolean().catch(false),
+  summary_updated: z.boolean().catch(false),
+  notice_message: ChatMessageSchema.nullable().optional().catch(undefined),
+}).loose();
 
 export const ProjectActivityPageSchema = z.object({
   entries: z.array(z.object({
@@ -5735,6 +5765,10 @@ export const IssueWaitingSummaryRowSchema = IssueWakeupSchema.pick({
   // Latest wait boundary across all overlapping active continuations on the
   // issue (null = unbounded, undefined = older server).
   waiting_until: z.string().nullable().optional(),
+  // Optional hydrated issue metadata (absent on older servers).
+  issue_title: z.string().nullable().optional(),
+  issue_identifier: z.string().nullable().optional(),
+  issue_status: z.string().nullable().optional(),
 });
 
 export const WorkspaceWakeupPageSchema = z.object({
