@@ -331,6 +331,16 @@ type Attachment struct {
 	Height          pgtype.Int4        `json:"height"`
 }
 
+type AuthLoginChallenge struct {
+	TokenHash   string             `json:"token_hash"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	FirstFactor string             `json:"first_factor"`
+	Attempts    int32              `json:"attempts"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+	ConsumedAt  pgtype.Timestamptz `json:"consumed_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type Autopilot struct {
 	ID                  pgtype.UUID        `json:"id"`
 	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
@@ -349,6 +359,7 @@ type Autopilot struct {
 	ProjectID           pgtype.UUID        `json:"project_id"`
 	PauseReason         pgtype.Text        `json:"pause_reason"`
 	TargetChatSessionID pgtype.UUID        `json:"target_chat_session_id"`
+	QuietHours          []byte             `json:"quiet_hours"`
 }
 
 type AutopilotCollaborator struct {
@@ -637,12 +648,13 @@ type ChannelUserBinding struct {
 }
 
 type ChatDraftRestore struct {
-	ID            pgtype.UUID        `json:"id"`
-	ChatSessionID pgtype.UUID        `json:"chat_session_id"`
-	TaskID        pgtype.UUID        `json:"task_id"`
-	Content       string             `json:"content"`
-	AttachmentIds []pgtype.UUID      `json:"attachment_ids"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ID              pgtype.UUID        `json:"id"`
+	ChatSessionID   pgtype.UUID        `json:"chat_session_id"`
+	TaskID          pgtype.UUID        `json:"task_id"`
+	Content         string             `json:"content"`
+	AttachmentIds   []pgtype.UUID      `json:"attachment_ids"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	QuotedMessageID pgtype.UUID        `json:"quoted_message_id"`
 }
 
 type ChatMessage struct {
@@ -665,6 +677,7 @@ type ChatMessage struct {
 	ChannelOutboundMessageIds     []string           `json:"channel_outbound_message_ids"`
 	ChannelTypingSettled          bool               `json:"channel_typing_settled"`
 	WakeupID                      pgtype.UUID        `json:"wakeup_id"`
+	QuotedMessageID               pgtype.UUID        `json:"quoted_message_id"`
 }
 
 type ChatPinnedAgent struct {
@@ -700,6 +713,7 @@ type ChatSession struct {
 	RollingSummaryCursorID  pgtype.UUID        `json:"rolling_summary_cursor_id"`
 	RollingSummaryUpdatedAt pgtype.Timestamptz `json:"rolling_summary_updated_at"`
 	SessionRolloverAt       pgtype.Timestamptz `json:"session_rollover_at"`
+	IsProjectChannel        bool               `json:"is_project_channel"`
 }
 
 type ChatSessionAgentState struct {
@@ -1397,6 +1411,16 @@ type IssueNotifySweepState struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+type IssuePendingReport struct {
+	IssueID       pgtype.UUID        `json:"issue_id"`
+	CommentID     pgtype.UUID        `json:"comment_id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	RequestTaskID pgtype.UUID        `json:"request_task_id"`
+	OwedByTaskID  pgtype.UUID        `json:"owed_by_task_id"`
+	ReplyPosted   bool               `json:"reply_posted"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type IssuePrAutomation struct {
 	IssueID              pgtype.UUID        `json:"issue_id"`
 	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
@@ -2019,6 +2043,35 @@ type Project struct {
 	CheckinLastOverviewHash  pgtype.Text        `json:"checkin_last_overview_hash"`
 	CheckinLastResourcesHash pgtype.Text        `json:"checkin_last_resources_hash"`
 	CheckinQuietHours        []byte             `json:"checkin_quiet_hours"`
+	CheckinInstructions      pgtype.Text        `json:"checkin_instructions"`
+	CheckinDailyTime         []byte             `json:"checkin_daily_time"`
+	ChannelCheckinUserID     pgtype.UUID        `json:"channel_checkin_user_id"`
+}
+
+type ProjectChannelPost struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	ID          pgtype.UUID        `json:"id"`
+	AuthorID    pgtype.UUID        `json:"author_id"`
+	RequestID   pgtype.UUID        `json:"request_id"`
+	RootID      pgtype.UUID        `json:"root_id"`
+	ReplyID     pgtype.UUID        `json:"reply_id"`
+	Body        string             `json:"body"`
+	Excerpt     string             `json:"excerpt"`
+	Broadcast   bool               `json:"broadcast"`
+	SessionID   pgtype.UUID        `json:"session_id"`
+	LeadID      pgtype.UUID        `json:"lead_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	Proactive   bool               `json:"proactive"`
+}
+
+type ProjectChannelReader struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	RootID      pgtype.UUID        `json:"root_id"`
+	Following   pgtype.Bool        `json:"following"`
+	SeenAt      pgtype.Timestamptz `json:"seen_at"`
 }
 
 type ProjectFolder struct {
@@ -2494,6 +2547,53 @@ type UserComposioConnection struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+}
+
+type UserPasskey struct {
+	ID           pgtype.UUID        `json:"id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	RpID         string             `json:"rp_id"`
+	CredentialID []byte             `json:"credential_id"`
+	Credential   []byte             `json:"credential"`
+	Name         string             `json:"name"`
+	LastUsedAt   pgtype.Timestamptz `json:"last_used_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type UserPasskeyCeremony struct {
+	ID             pgtype.UUID        `json:"id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	Purpose        string             `json:"purpose"`
+	LoginTokenHash pgtype.Text        `json:"login_token_hash"`
+	Session        []byte             `json:"session"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type UserRecoveryCode struct {
+	ID        pgtype.UUID        `json:"id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	CodeHash  string             `json:"code_hash"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type UserTotp struct {
+	UserID       pgtype.UUID        `json:"user_id"`
+	SecretSealed []byte             `json:"secret_sealed"`
+	ConfirmedAt  pgtype.Timestamptz `json:"confirmed_at"`
+	LastUsedStep int64              `json:"last_used_step"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type UserTwoFactor struct {
+	UserID              pgtype.UUID        `json:"user_id"`
+	EnabledAt           pgtype.Timestamptz `json:"enabled_at"`
+	ConsecutiveFailures int32              `json:"consecutive_failures"`
+	LockedUntil         pgtype.Timestamptz `json:"locked_until"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	PeriodID            pgtype.UUID        `json:"period_id"`
 }
 
 type VcsCommitStatus struct {

@@ -1,6 +1,7 @@
 import type { Issue, IssueMetadata, IssueReaction } from "./issue";
 import type { IssueProperty, IssuePropertyValues } from "./property";
 import type { Agent } from "./agent";
+import type { ChatQuotedMessage } from "./chat";
 import type { InboxItem } from "./inbox";
 import type { Comment, Reaction } from "./comment";
 import type { TimelineEntry } from "./activity";
@@ -81,6 +82,7 @@ export type WSEventType =
   | "project:created"
   | "project:updated"
   | "project:deleted"
+  | "project:members_changed"
   | "project_resource:created"
   | "project_resource:updated"
   | "project_resource:deleted"
@@ -545,6 +547,8 @@ export interface ChatMessageEventPayload {
   content: string;
   task_id?: string;
   created_at: string;
+  /** Set when the message replies to an earlier one. */
+  quoted_message?: ChatQuotedMessage;
 }
 
 /** Owner-only system alert, also received while connected to another workspace. */
@@ -667,6 +671,11 @@ export interface ProjectUpdatedPayload {
 }
 
 export interface ProjectDeletedPayload {
+  project_id: string;
+}
+
+/** A private project's member list changed; sent to whoever can see it afterwards. */
+export interface ProjectMembersChangedPayload {
   project_id: string;
 }
 
@@ -800,6 +809,7 @@ export interface WSEventPayloadMap {
   "project:created": ProjectCreatedPayload;
   "project:updated": ProjectUpdatedPayload;
   "project:deleted": ProjectDeletedPayload;
+  "project:members_changed": ProjectMembersChangedPayload;
   "project_resource:created": ProjectResourceCreatedPayload;
   "project_resource:updated": ProjectResourceUpdatedPayload;
   "project_resource:deleted": ProjectResourceDeletedPayload;
