@@ -231,34 +231,20 @@ func (e *RegistrationError) Error() string {
 	return fmt.Sprintf("registration: %s: %s", e.Code, e.Description)
 }
 
-// Begin opens a new device-flow session against the open-platform host
-// for the requested region. Region is normally chosen explicitly by the
-// caller (the user picked "Feishu" or "Lark" in the UI) so the QR
-// renders against the same cloud the user expects to scan from; an
-// empty value falls back to Feishu (mainland) for back-compat with
-// callers that pre-date region-aware install. Lark may STILL surface a
-// Lark-international tenant on a subsequent poll even when the begin
-// host was Feishu — the SwitchedDomain branch in RegistrationService
-// keeps that auto-detect path alive as a fallback for users who pick
-// the wrong entry, so explicit region selection is a routing
-// optimization (saves one round-trip and renders the right cloud's QR
-// up front), not a constraint on what the device flow can recover from.
+// Begin opens a new device-flow session. The begin POST always targets
+// the Feishu host (cfg.Domain), mirroring the official larksuite/cli:
+// accounts.larksuite.com's begin still serves the legacy flow, so the
+// poll stream's tenant_brand="lark" signal is what flips the polling
+// host mid-session (see Poll / SwitchedDomain). Region selects only
+// which open-platform host the verification URL is built on
+// ({open host}/page/cli?user_code=…&from=cli); empty falls back to
+// Feishu (mainland) for back-compat with callers that pre-date
+// region-aware install.
 //
-// namePreset pre-fills the bot/app name on Lark's "create a
-// PersonalAgent" form so the installed bot defaults to e.g.
-// "<agent> - Multica" instead of Lark's auto-generated
-// "{用户姓名}的智能助手". It is a user-editable default (the user can
-// still change it on the form), and it rides on the QR URL — not the
-// begin POST body, which has no name field. Empty omits the pre-fill.
+// namePreset is retained for signature compatibility and is currently
+// unused: the `name` pre-fill rode on the legacy /page/launcher URL.
 func (c *RegistrationClient) Begin(ctx context.Context, namePreset string, region Region) (*BeginResult, error) {
-	// Pick the begin domain off the requested region. Empty / unknown
-	// regions degrade to Feishu (mainland) — same back-compat invariant
-	// as RegionOrDefault, so callers that pre-date this signature
-	// (passing "") keep working.
 	domain := c.cfg.Domain
-	if region == RegionLark {
-		domain = c.cfg.LarkDomain
-	}
 	var resp struct {
 		DeviceCode              string `json:"device_code"`
 		VerificationURIComplete string `json:"verification_uri_complete"`
@@ -280,7 +266,7 @@ func (c *RegistrationClient) Begin(ctx context.Context, namePreset string, regio
 		"action":            []string{"begin"},
 		"archetype":         []string{"PersonalAgent"},
 		"auth_method":       []string{"client_secret"},
-		"request_user_info": []string{"open_id"},
+		"request_user_info": []string{"open_id tenant_brand"},
 	}
 	if err := c.doForm(ctx, domain, form, &resp); err != nil {
 		return nil, err
@@ -291,12 +277,12 @@ func (c *RegistrationClient) Begin(ctx context.Context, namePreset string, regio
 	if resp.DeviceCode == "" {
 		return nil, &RegistrationError{Code: "invalid_response", Description: "device_code is empty"}
 	}
-	if resp.VerificationURIComplete == "" {
-		return nil, &RegistrationError{Code: "invalid_response", Description: "verification_uri_complete is empty"}
+	if resp.UserCode == "" {
+		return nil, &RegistrationError{Code: "invalid_response", Description: "user_code is empty"}
 	}
-	qr, err := decorateQRCodeURL(resp.VerificationURIComplete, c.cfg.Source, namePreset)
+	qr, err := buildVerificationURL(region.OpenPlatformBaseURL(), resp.UserCode)
 	if err != nil {
-		return nil, &RegistrationError{Code: "invalid_response", Description: "verification_uri_complete is not a URL: " + err.Error()}
+		return nil, &RegistrationError{Code: "invalid_response", Description: "cannot build verification URL: " + err.Error()}
 	}
 	interval := registrationDefaultPollSeconds
 	if resp.Interval > 0 {
@@ -485,6 +471,23 @@ func decorateQRCodeURL(raw, source, namePreset string) (string, error) {
 	if namePreset != "" {
 		q.Set("name", namePreset)
 	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// buildVerificationURL assembles the official device-flow authorization
+// URL on the target region's open-platform host
+// ({open host}/page/cli?user_code=…&from=cli), mirroring larksuite/cli's
+// app_registration.go. The server's verification_uri_complete
+// (/page/launcher) is no longer trusted.
+func buildVerificationURL(openHost, userCode string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(openHost, "/") + "/page/cli")
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("user_code", userCode)
+	q.Set("from", "cli")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }

@@ -264,13 +264,13 @@ describe("agent messaging channels", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("gives an agent owner Feishu, Slack, DingTalk and WeChat, with admin-only platforms labelled", async () => {
+  it("gives an agent owner Lark (Global), Slack, DingTalk and WeChat, with admin-only platforms labelled", async () => {
     state.role = "member";
     show(<AgentChannelsSection agent={agent} />);
     fireEvent.click(await screen.findByRole("button", { name: "Add" }));
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByRole("button", { name: /^Feishu$/ }),
+      within(dialog).getByRole("button", { name: /^Lark \(Global\)$/ }),
     ).toBeEnabled();
     expect(
       within(dialog).getByRole("button", { name: /^Slack$/ }),
@@ -461,7 +461,7 @@ describe("shared connection dialog", () => {
     expect(api.cancelWeixinLogin).toHaveBeenCalledWith("ws-1", login.id);
   });
 
-  it("offers only Feishu for new connections while international Lark is disabled", async () => {
+  it("connects new messaging channels to Lark (international) only", async () => {
     show(
       <ChannelConnectDialog
         agents={[agent]}
@@ -471,18 +471,18 @@ describe("shared connection dialog", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    const feishu = await screen.findByRole("button", { name: "Feishu" });
-    await waitFor(() => expect(feishu).toBeEnabled());
-    expect(screen.queryByRole("button", { name: "Lark" })).toBeNull();
+    const lark = await screen.findByRole("button", { name: "Lark (Global)" });
+    await waitFor(() => expect(lark).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Feishu" })).toBeNull();
     expect(
       screen.queryByRole("option", { name: "Lark (International)" }),
     ).toBeNull();
-    fireEvent.click(feishu);
+    fireEvent.click(lark);
     await waitFor(() =>
       expect(api.beginLarkInstall).toHaveBeenCalledWith(
         "ws-1",
         "agent-1",
-        "feishu",
+        "lark",
       ),
     );
   });
