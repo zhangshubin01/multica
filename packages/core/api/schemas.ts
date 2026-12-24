@@ -2028,6 +2028,11 @@ export const IssueSchema = z.object({
   source_context: IssueSourceContextSchema.optional().catch(undefined),
   // Detail-only lightweight origin metadata for autopilot-created issues.
   autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
+  // Detail reads only. A malformed hint costs reserved space, not the issue.
+  sub_issue_layout: z
+    .object({ total: z.number().int().nonnegative(), groups: z.number().int().nonnegative() })
+    .optional()
+    .catch(undefined),
 }).loose();
 
 // A list row carries no description text: GET /api/issues sends the key with
@@ -4070,11 +4075,12 @@ export const EMPTY_ISSUE_UNREAD_PAGE: { items: IssueUnread[]; next_cursor: strin
   next_cursor: null,
 };
 
-// Reading one issue's notifications (`/api/inbox/issues/{id}/read` POST).
-// `count` is how many rows the write read; the client refreshes its inbox
-// caches only when it is above zero. A body without a usable count cannot say
-// that nothing changed, so the client treats it as unknown and refreshes.
-export const IssueInboxReadSchema = z
+// Reading one notification (`/api/inbox/{id}/read` POST) or one issue's
+// notifications (`/api/inbox/issues/{id}/read` POST). `count` is how many rows
+// the write read; zero lets the client skip refreshing its inbox caches. A body
+// without a usable count cannot say that nothing changed, so the client treats
+// it as unknown and refreshes.
+export const InboxReadSchema = z
   .object({
     count: z.number().int().nonnegative(),
   })
@@ -4154,6 +4160,7 @@ export const InboxItemListSchema = z.array(
       read: z.boolean(),
       archived: z.boolean(),
       created_at: z.string(),
+      comment_id_borrowed: z.boolean().optional().catch(undefined),
       snoozed_until: z.string().nullish(),
       snoozed_at: z.string().nullish(),
     })
@@ -4571,6 +4578,11 @@ export const WorkspaceSubscriptionSummarySchema = z
       .nullable()
       .optional()
       .catch(null),
+    // Absent on an older cloud; unknown then, and the trial is not offered as
+    // a way out of a used-up allowance.
+    autopilot_trial_runs: z.number().int().nonnegative().nullish().catch(null),
+    // Absent on an older cloud; the usage is then taken as current.
+    autopilot_period_start: z.string().nullish().catch(null),
     // Absent on an older cloud, and a malformed value reads as no hold: the
     // server still refuses the operations a hold blocks.
     plan_change: z
@@ -4670,6 +4682,8 @@ export const WorkspaceSubscriptionSummarySchema = z
           value.available_actions.purchase_autopilot_runs ?? false,
         startTrial: value.available_actions.start_trial ?? false,
       },
+      autopilotTrialRuns: value.autopilot_trial_runs ?? null,
+      autopilotPeriodStart: value.autopilot_period_start ?? null,
       autopilotAddon: value.autopilot_addon
         ? {
             purchasedRuns: value.autopilot_addon.purchased_runs,
