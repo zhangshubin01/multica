@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/publicip"
@@ -57,7 +58,7 @@ func ValidatePublicHTTPSEndpoint(ctx context.Context, raw string, allowedHosts [
 	if len(allowedHosts) > 0 && !hostAllowed(host, allowedHosts) {
 		return nil, errors.New("endpoint host is outside the Plugin endpoint policy")
 	}
-	_, err = publicip.Lookup(ctx, resolver, host)
+	_, err = publicip.LookupAllow(ctx, resolver, host, allowlistedAddress)
 	if errors.Is(err, publicip.ErrNonPublic) {
 		return nil, fmt.Errorf("endpoint host resolves to %w", err)
 	}
@@ -65,6 +66,51 @@ func ValidatePublicHTTPSEndpoint(ctx context.Context, raw string, allowedHosts [
 		return nil, fmt.Errorf("resolve endpoint host: %w", err)
 	}
 	return endpoint, nil
+}
+
+// allowCIDRs is the operator-declared exception list for a deployment whose
+// egress sits behind a fake-IP proxy (Clash, Surge and friends): every name
+// then resolves into the proxy's synthetic range and the proxy dials the real
+// host. Empty unless MULTICA_REMOTE_MCP_ALLOW_CIDRS names a range, so the
+// default stays "public internet only".
+var allowCIDRs atomic.Pointer[[]netip.Prefix]
+
+// SetAllowCIDRs parses a comma-separated CIDR list. An unparseable entry is an
+// error and leaves the previous list in place: a typo must not silently widen
+// or narrow the guard.
+func SetAllowCIDRs(raw string) error {
+	parsed := []netip.Prefix{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return fmt.Errorf("invalid CIDR %q: %w", entry, err)
+		}
+		parsed = append(parsed, prefix.Masked())
+	}
+	allowCIDRs.Store(&parsed)
+	return nil
+}
+
+// AllowedCIDRs returns the ranges currently exempted from the public-address
+// requirement, for logging at boot.
+func AllowedCIDRs() []netip.Prefix {
+	if list := allowCIDRs.Load(); list != nil {
+		return *list
+	}
+	return nil
+}
+
+func allowlistedAddress(address netip.Addr) bool {
+	for _, prefix := range AllowedCIDRs() {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+	return false
 }
 
 func hostAllowed(host string, policies []string) bool {
@@ -112,7 +158,7 @@ func NewSecureHTTPClient(endpoint *url.URL) *http.Client {
 			// The host pin above still applies to the operator's dev origin.
 			addresses, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		} else {
-			addresses, err = publicip.Lookup(ctx, net.DefaultResolver, host)
+			addresses, err = publicip.LookupAllow(ctx, net.DefaultResolver, host, allowlistedAddress)
 			if errors.Is(err, publicip.ErrNonPublic) {
 				return nil, errors.New("remote MCP endpoint resolved to a non-public address")
 			}
