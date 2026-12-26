@@ -108,7 +108,9 @@ services:
       # 容器内用服务名直连（redis → 192.168.148.3，同网络）。environment 的优先级高于
       # .env 插值，所以 .env 里那行 host.docker.internal 只留给宿主侧工具，不再进容器。
       REDIS_URL: redis://redis:6379/0
-      RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-192.168.148.0/24}
+      # 可信代理统一用 MULTICA_TRUSTED_PROXIES（上游 selfhost.yml 已转发，取值在 .env，
+      # 新主机由 deploy/prod/env.template 的 @CIDR@ 渲染）。旧的 RATE_LIMIT_TRUSTED_PROXIES
+      # 自客户端地址解析统一（355c669d7）后只是弃用别名，不要再在这里透传。
       RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-30}
       RATE_LIMIT_AUTH_VERIFY: ${RATE_LIMIT_AUTH_VERIFY:-120}
       # 日志级别：上游三个 compose 都不透传 LOG_LEVEL（server/internal/logger 未设置时默认
