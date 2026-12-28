@@ -108,7 +108,9 @@ services:
       # 容器内用服务名直连（redis → 192.168.148.3，同网络）。environment 的优先级高于
       # .env 插值，所以 .env 里那行 host.docker.internal 只留给宿主侧工具，不再进容器。
       REDIS_URL: redis://redis:6379/0
-      RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-192.168.148.0/24}
+      # 可信代理统一用 MULTICA_TRUSTED_PROXIES（上游 selfhost.yml 已转发，取值在 .env，
+      # 新主机由 deploy/prod/env.template 的 @CIDR@ 渲染）。旧的 RATE_LIMIT_TRUSTED_PROXIES
+      # 自客户端地址解析统一（355c669d7）后只是弃用别名，不要再在这里透传。
       RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-30}
       RATE_LIMIT_AUTH_VERIFY: ${RATE_LIMIT_AUTH_VERIFY:-120}
       # 日志级别：上游三个 compose 都不透传 LOG_LEVEL（server/internal/logger 未设置时默认
@@ -140,6 +142,12 @@ services:
       # FF_COMPOSIO_MCP_APPS 与 COMPOSIO_API_KEY 都配好了（server/cmd/server/router.go:1431）。
       # 与 Composio 成对使用；只在 .env / 密钥目录，不进仓库。
       MULTICA_APPS_SECRET_KEY: ${MULTICA_APPS_SECRET_KEY:-}
+      # Remote MCP / Connected Apps 的端点守卫只接受公网解析结果（198.18.0.0/15 也在
+      # publicip 的 IANA 特例表里）。本机容器出网走 Clash 的 fake-IP，任何域名都解析成
+      # 198.18.0.0/15（v6 为 2001:2::/48），守卫会把它们判成"非公网"，于是 App 的 OAuth
+      # 发现直接 502（failed to start connect）。把代理的合成网段声明进来即可；
+      # 留空＝保持上游严格模式。
+      MULTICA_REMOTE_MCP_ALLOW_CIDRS: ${MULTICA_REMOTE_MCP_ALLOW_CIDRS:-}
     healthcheck:
       # /readyz 会检查 DB 与迁移状态（不是只回 200 的浅探针）。
       # BusyBox wget 没有 --spider，所以丢弃响应体，只看退出码。

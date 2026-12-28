@@ -193,7 +193,7 @@ while IFS= read -r line; do
       ;;
   esac
   # A marker may also sit *inside* a composed value — the template carries
-  # `CORS_ALLOWED_ORIGINS=@URL@,http://localhost:3100,…` so several origins can
+  # `CORS_ALLOWED_ORIGINS=@URL@,http://localhost:3000,…` so several origins can
   # share one line. Substitute the host-derived markers in place; @SECRET: and
   # @DBURL@ stay whole-value only, so an embedded secret can never slip into a
   # value nobody marked. Without this, that line keeps its literal @URL@ and the
@@ -271,6 +271,22 @@ up_args=(up -d)
 [ "$BUILD" -eq 1 ] && up_args+=(--build)
 "${COMPOSE[@]}" "${up_args[@]}"
 
+# The backend sees the reverse proxy at the compose network's address, not the
+# host's LAN address the @CIDR@ marker rendered. Now that the stack created
+# multica_default, point MULTICA_TRUSTED_PROXIES at that subnet and recreate
+# the backend so rate limits / logs see real client IPs.
+net_cidr="$(docker network inspect multica_default --format '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' 2>/dev/null | head -1 | tr -d '[:space:]')"
+if [ -n "$net_cidr" ]; then
+  cur_cidr="$(grep -E '^MULTICA_TRUSTED_PROXIES=' "$TARGET" | head -1 | cut -d= -f2-)"
+  if [ -n "$cur_cidr" ] && [ "$cur_cidr" != "$net_cidr" ]; then
+    ( umask 077; awk -v c="$net_cidr" 'BEGIN{FS="=";OFS="="} $1=="MULTICA_TRUSTED_PROXIES"{$0=$1"="c} {print}' "$TARGET" > "$TARGET.tmp" )
+    chmod 600 "$TARGET.tmp"
+    mv "$TARGET.tmp" "$TARGET"
+    note "trusted proxies: $cur_cidr -> $net_cidr (compose network); recreating backend"
+    "${COMPOSE[@]}" up -d backend
+  fi
+fi
+
 if [ "$VERIFY" -eq 1 ]; then
   say "waiting for the backend to report healthy"
   ok=0
@@ -283,10 +299,12 @@ if [ "$VERIFY" -eq 1 ]; then
   [ "$ok" -eq 1 ] || die "backend did not become healthy in 180 s — docker logs multica-backend-1"
 
   say "verification"
+  web_port="$(grep -E '^FRONTEND_PORT=' "$tmp2" | head -1 | cut -d= -f2)"
+  web_port="${web_port:-3000}"
   note "healthz:      $(curl -fsS --noproxy '*' http://127.0.0.1:8080/healthz)"
-  note "migrations:   $(docker exec multica-postgres-1 psql -U "${PG_USER}" -d "${PG_DB}" -tAc 'select max(version) from schema_migrations' 2>/dev/null || echo 'unavailable')"
+  note "migrations:   $(docker exec multica-postgres-1 psql -U "${PG_USER}" -d "${PG_DB}" -tAc "select max(split_part(version,'_',1)::int) from schema_migrations" 2>/dev/null || echo 'unavailable')"
   note "flags:        $(curl -fsS --noproxy '*' http://127.0.0.1:8080/api/config 2>/dev/null | tr -d '\n' | grep -o '"docs_v1":[a-z]*' || echo '?') $(curl -fsS --noproxy '*' http://127.0.0.1:8080/api/config 2>/dev/null | tr -d '\n' | grep -o '"plugins_v1":[a-z]*' || true)"
-  note "web (:3100):  $(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/)"
+  note "web (:${web_port}): $(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:${web_port}/")"
   note "edge (:80):   $(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1/)"
   "${COMPOSE[@]}" ps --format '{{.Name}} {{.Status}}' 2>/dev/null | while IFS= read -r l; do note "$l"; done
 fi

@@ -20,6 +20,20 @@ var ErrNonPublic = errors.New("non-public address")
 // Lookup checks every answer before returning any. Callers must dial the
 // returned addresses directly to avoid a second, unchecked DNS lookup.
 func Lookup(ctx context.Context, resolver Resolver, host string) ([]netip.Addr, error) {
+	return LookupAllow(ctx, resolver, host, nil)
+}
+
+// LookupAllow is Lookup with an operator-supplied exception: allow may accept
+// an address the public policy refuses. That exists for one deployment shape —
+// egress behind a fake-IP proxy, where every name answers out of the proxy's
+// synthetic range (Clash uses 198.18.0.0/15) and the proxy dials the real host.
+// Pass nil for the strict behaviour.
+//
+// Translation space is refused for the allow-list too: those addresses are not
+// destinations, they are IPv4 destinations wearing an IPv6 costume, and letting
+// an allow-list reopen them would hand the loopback and the metadata endpoint
+// to whoever supplied the URL.
+func LookupAllow(ctx context.Context, resolver Resolver, host string, allow func(netip.Addr) bool) ([]netip.Addr, error) {
 	// Parse literals locally. LookupNetIP drops the zone of an IPv6 literal.
 	var addrs []netip.Addr
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -40,11 +54,31 @@ func Lookup(ctx context.Context, resolver Resolver, host string) ([]netip.Addr, 
 		}
 	}
 	for _, addr := range addrs {
-		if !isPublic(addr) {
-			return nil, fmt.Errorf("%w %s", ErrNonPublic, addr)
+		if isPublic(addr) {
+			continue
 		}
+		if allow != nil && !inTranslationSpace(addr) && allow(addr.Unmap()) {
+			continue
+		}
+		return nil, fmt.Errorf("%w %s", ErrNonPublic, addr)
 	}
 	return addrs, nil
+}
+
+// inTranslationSpace reports whether addr is an IPv6 spelling of an IPv4
+// destination that a translator would unwind into one.
+func inTranslationSpace(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, prefix := range []netip.Prefix{
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2002::/16"),
+	} {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 var nonPublicPrefixes = []netip.Prefix{
