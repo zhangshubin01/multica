@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,9 @@ type TaskService struct {
 	// CompleteTask saves that output as the agent's comment. Posted comments run
 	// the trigger pipeline from their own request. Nil disables the dispatch.
 	CommentTriggers CommentTriggerDispatcher
+	// PublishCommentReceipts rebroadcasts a comment with its current steering
+	// receipts. Nil skips the broadcast.
+	PublishCommentReceipts func(ctx context.Context, workspaceID, commentID pgtype.UUID)
 	// quickActionsInFlight (chat session id -> struct{}{}) and
 	// quickActionsRunning admit suggestion passes: one per session, and a
 	// process-wide ceiling. Both zero values are usable, so a TaskService built
@@ -3190,11 +3194,12 @@ func (s *TaskService) OpenMikaOnboardingChat(ctx context.Context, session db.Cha
 	return &out, nil
 }
 
-// CancelUnclaimedAssignmentTasks cancels one agent's runs on an issue that no
-// daemon has claimed yet and that answer no comment or wakeup, because the
-// issue left the state they were queued for (MUL-10519). Claimed and running
-// work is left alone. Returns the cancelled rows.
-func (s *TaskService) CancelUnclaimedAssignmentTasks(ctx context.Context, issueID, agentID pgtype.UUID, actor TaskCancellationActor) ([]db.AgentTaskQueue, error) {
+// CancelUnclaimedAssignmentTasks cancels the runs prev's assignee, an agent or
+// a squad, holds on the issue that no daemon has claimed yet and that answer no
+// comment or wakeup, because the issue left the state they were queued for
+// (MUL-10519). Claimed and running work is left alone. Returns the cancelled
+// rows.
+func (s *TaskService) CancelUnclaimedAssignmentTasks(ctx context.Context, prev db.Issue, actor TaskCancellationActor) ([]db.AgentTaskQueue, error) {
 	var cancelled []db.AgentTaskQueue
 	// Same shape as CancelTasksForIssue: the settlement commits with the cancel.
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
@@ -3203,8 +3208,9 @@ func (s *TaskService) CancelUnclaimedAssignmentTasks(ctx context.Context, issueI
 			CancelledByType: pgtype.Text{String: actor.Type, Valid: actor.Type != ""},
 			CancelledByID:   actor.ID,
 			CancelledByName: pgtype.Text{String: util.SanitizeTextForPostgres(actor.Name), Valid: actor.Name != ""},
-			IssueID:         issueID,
-			AgentID:         agentID,
+			IssueID:         prev.ID,
+			AssigneeType:    prev.AssigneeType.String,
+			AssigneeID:      prev.AssigneeID,
 		})
 		if err != nil {
 			return err
@@ -3220,7 +3226,9 @@ func (s *TaskService) CancelUnclaimedAssignmentTasks(ctx context.Context, issueI
 		s.captureTaskCancelled(ctx, t)
 		s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, t)
 	}
-	s.ReconcileAgentStatus(ctx, agentID)
+	for _, agentID := range distinctAgentIDs(cancelled) {
+		s.ReconcileAgentStatus(ctx, agentID)
+	}
 	s.notifyTasksFinished(cancelled)
 	return cancelled, nil
 }
@@ -6310,7 +6318,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		// 'running' — so both a Triage issue and an unreadable status skip the
 		// retry instead of returning, exactly as the ErrNoRows case below does.
 		if createRetry {
-			if gerr := guardIssueNotInTriage(ctx, qtx, t.IssueID, OriginDerived); gerr != nil {
+			if gerr := guardAutoRetry(ctx, qtx, t); gerr != nil {
 				slog.Info("fail task auto-retry skipped: issue does not run",
 					"task_id", util.UUIDToString(taskID),
 					"issue_id", util.UUIDToString(t.IssueID),
@@ -6879,11 +6887,12 @@ func (s *TaskService) MaybeRetryFailedTask(ctx context.Context, parent db.AgentT
 			return nil, nil
 		}
 	}
-	if err := guardIssueNotInTriage(ctx, qtx, parent.IssueID, OriginDerived); err != nil {
-		if errors.Is(err, ErrIssueInTriage) {
-			slog.Info("task auto-retry skipped: issue is in triage",
+	if err := guardAutoRetry(ctx, qtx, parent); err != nil {
+		if errors.Is(err, ErrIssueInTriage) || errors.Is(err, ErrIssueHasBlockers) {
+			slog.Info("task auto-retry skipped: issue does not run",
 				"parent_task_id", util.UUIDToString(parent.ID),
-				"issue_id", util.UUIDToString(parent.IssueID))
+				"issue_id", util.UUIDToString(parent.IssueID),
+				"error", err)
 			return nil, nil
 		}
 		return nil, err
@@ -7667,8 +7676,16 @@ func settleTerminalTaskStateWithService(ctx context.Context, s *TaskService, q *
 	for _, task := range tasks {
 		taskIDs = append(taskIDs, task.ID)
 	}
-	if _, err := q.SettleTerminalTaskSupplements(ctx, taskIDs); err != nil {
+	reasons, err := q.SettleTerminalTaskSupplements(ctx, taskIDs)
+	if err != nil {
 		return out, fmt.Errorf("settle terminal task supplements: %w", err)
+	}
+	if slices.ContainsFunc(reasons, func(reason pgtype.Text) bool {
+		return reason.String == protocol.TaskSupplementFailureTurnMissed
+	}) {
+		if out.MissedSteers, err = q.HandOffMissedSteers(ctx, taskIDs); err != nil {
+			return out, fmt.Errorf("hand off missed comments: %w", err)
+		}
 	}
 	for _, task := range tasks {
 		if task.ChatSessionID.Valid && (task.Status == "completed" || task.Status == "failed" || task.Status == "cancelled") {
